@@ -61,7 +61,7 @@ void Error_Handler(void);
 #define LED_STATUS_GPIO_Port GPIOC
 
 /* USER CODE BEGIN Private defines */
-
+#define RX_BUF_SIZE 64
 /* USER CODE END Private defines */
 
 #ifdef __cplusplus

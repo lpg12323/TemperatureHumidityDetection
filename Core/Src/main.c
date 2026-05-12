@@ -19,13 +19,13 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "cmsis_os.h"
-#include "stm32f1xx_hal_def.h"
-#include "stm32f1xx_hal_uart.h"
-#include <stdint.h>
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "dht11.h"
+#include "oled.h"
+#include <stdio.h>
+#include <string.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -44,7 +44,10 @@
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
+I2C_HandleTypeDef hi2c1;
+
 UART_HandleTypeDef huart1;
+DMA_HandleTypeDef hdma_usart1_rx;
 
 /* Definitions for defaultTask */
 osThreadId_t defaultTaskHandle;
@@ -54,22 +57,38 @@ const osThreadAttr_t defaultTask_attributes = {
   .priority = (osPriority_t) osPriorityNormal,
 };
 /* USER CODE BEGIN PV */
-uint8_t rx_byte;
-uint8_t rx_buf[64];
+uint8_t rx_buf[RX_BUF_SIZE];
 uint16_t rx_len = 0;
 
 volatile uint8_t line_ready = 0;
 volatile uint16_t line_len = 0;
+
+osThreadId_t dht11TaskHandle;
+const osThreadAttr_t dht11Task_attributes = {
+  .name = "dht11Task",
+  .stack_size = 256 * 4,
+  .priority = (osPriority_t) osPriorityNormal,
+};
+
+osThreadId_t oledTaskHandle;
+const osThreadAttr_t oledTask_attributes = {
+  .name = "oledTask",
+  .stack_size = 256 * 4,
+  .priority = (osPriority_t) osPriorityNormal,
+};
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
+static void MX_DMA_Init(void);
 static void MX_USART1_UART_Init(void);
+static void MX_I2C1_Init(void);
 void StartDefaultTask(void *argument);
 
 /* USER CODE BEGIN PFP */
-
+void StartDHT11Task(void *argument);
+void StartOledTask(void *argument);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -106,7 +125,9 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+  MX_DMA_Init();
   MX_USART1_UART_Init();
+  MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
 
   /* USER CODE END 2 */
@@ -135,7 +156,10 @@ int main(void)
   defaultTaskHandle = osThreadNew(StartDefaultTask, NULL, &defaultTask_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
-  /* add threads, ... */
+  /* creation of dht11Task */
+  dht11TaskHandle = osThreadNew(StartDHT11Task, NULL, &dht11Task_attributes);
+  /* creation of oledTask */
+  oledTaskHandle = osThreadNew(StartOledTask, NULL, &oledTask_attributes);
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */
@@ -198,6 +222,40 @@ void SystemClock_Config(void)
 }
 
 /**
+  * @brief I2C1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_I2C1_Init(void)
+{
+
+  /* USER CODE BEGIN I2C1_Init 0 */
+
+  /* USER CODE END I2C1_Init 0 */
+
+  /* USER CODE BEGIN I2C1_Init 1 */
+
+  /* USER CODE END I2C1_Init 1 */
+  hi2c1.Instance = I2C1;
+  hi2c1.Init.ClockSpeed = 400000;
+  hi2c1.Init.DutyCycle = I2C_DUTYCYCLE_2;
+  hi2c1.Init.OwnAddress1 = 0;
+  hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+  hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+  hi2c1.Init.OwnAddress2 = 0;
+  hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+  hi2c1.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+  if (HAL_I2C_Init(&hi2c1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN I2C1_Init 2 */
+
+  /* USER CODE END I2C1_Init 2 */
+
+}
+
+/**
   * @brief USART1 Initialization Function
   * @param None
   * @retval None
@@ -231,6 +289,22 @@ static void MX_USART1_UART_Init(void)
 }
 
 /**
+  * Enable DMA controller clock
+  */
+static void MX_DMA_Init(void)
+{
+
+  /* DMA controller clock enable */
+  __HAL_RCC_DMA1_CLK_ENABLE();
+
+  /* DMA interrupt init */
+  /* DMA1_Channel5_IRQn interrupt configuration */
+  HAL_NVIC_SetPriority(DMA1_Channel5_IRQn, 5, 0);
+  HAL_NVIC_EnableIRQ(DMA1_Channel5_IRQn);
+
+}
+
+/**
   * @brief GPIO Initialization Function
   * @param None
   * @retval None
@@ -246,9 +320,16 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOC_CLK_ENABLE();
   __HAL_RCC_GPIOD_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
+  __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(LED_STATUS_GPIO_Port, LED_STATUS_Pin, GPIO_PIN_RESET);
+
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_RESET);
+
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0|GPIO_PIN_1, GPIO_PIN_RESET);
 
   /*Configure GPIO pin : LED_STATUS_Pin */
   GPIO_InitStruct.Pin = LED_STATUS_Pin;
@@ -257,30 +338,35 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(LED_STATUS_GPIO_Port, &GPIO_InitStruct);
 
+  /*Configure GPIO pin : PA1 */
+  GPIO_InitStruct.Pin = GPIO_PIN_1;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+  /*Configure GPIO pins : PB0 PB1 */
+  GPIO_InitStruct.Pin = GPIO_PIN_0|GPIO_PIN_1;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
   /* USER CODE END MX_GPIO_Init_2 */
 }
 
 /* USER CODE BEGIN 4 */
+// DMA 传输完成回调（缓冲区满 64 字节时触发）
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
   if (huart->Instance == USART1) {
-    if (rx_byte == '\r' || rx_byte == '\n') {
-      if (rx_len > 0) {
-        line_len = rx_len;
-        line_ready = 1;
-       }
-      rx_len = 0;
-    }
-    else {
-      if (rx_len < sizeof(rx_buf)) {
-        rx_buf[rx_len++] = rx_byte;
-      }
-      else {
-        rx_len = 0;
-      }
-    }
-    HAL_UART_Receive_IT(&huart1, &rx_byte, 1);
+    line_len = sizeof(rx_buf);
+    line_ready = 1;
+    // 重新开启 DMA 接收
+    HAL_UART_Receive_DMA(&huart1, rx_buf, RX_BUF_SIZE);
+    // 手动重新使能 IDLE 中断
+    __HAL_UART_ENABLE_IT(&huart1, UART_IT_IDLE);
   }
 }
 /* USER CODE END 4 */
@@ -295,22 +381,66 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
 void StartDefaultTask(void *argument)
 {
   /* USER CODE BEGIN 5 */
-  HAL_UART_Receive_IT(&huart1, &rx_byte, 1);
-  const char boot_msg[] = "System boot OK\r\n";
-  HAL_UART_Transmit(&huart1, (uint8_t *)boot_msg, sizeof(boot_msg) - 1, HAL_MAX_DELAY);
-  /* Infinite loop */
+  // 极简测试：先发一个字符确认 TX 正常
+  uint8_t ch = 'A';
+  HAL_UART_Transmit(&huart1, &ch, 1, HAL_MAX_DELAY);
+
+  // 启动 DMA + 手动使能 IDLE 中断
+  HAL_UART_Receive_DMA(&huart1, rx_buf, RX_BUF_SIZE);
+  __HAL_UART_ENABLE_IT(&huart1, UART_IT_IDLE);
+
+  // 再发一个字符确认 DMA 启动后 TX 还能用
+  ch = 'B';
+  HAL_UART_Transmit(&huart1, &ch, 1, HAL_MAX_DELAY);
+
   for(;;)
   {
-    HAL_GPIO_TogglePin(LED_STATUS_GPIO_Port, LED_STATUS_Pin);
-    osDelay(1000);
     if (line_ready) {
       line_ready = 0;
       HAL_UART_Transmit(&huart1, rx_buf, line_len, HAL_MAX_DELAY);
       HAL_UART_Transmit(&huart1, (uint8_t *)"\r\n", 2, HAL_MAX_DELAY);
     }
+    osDelay(10);
   }
   /* USER CODE END 5 */
 }
+
+/* USER CODE BEGIN 6 */
+void StartDHT11Task(void *argument)
+{
+  osDelay(2000);
+  uint8_t temp, humi;
+  char msg[32];
+
+  for(;;)
+  {
+    if (DHT11_ReadData(&temp, &humi)) {
+      int len = snprintf(msg, sizeof(msg), "H:%d%% T:%dC\r\n", humi, temp);
+      HAL_UART_Transmit(&huart1, (uint8_t *)msg, len, HAL_MAX_DELAY);
+    } else {
+      HAL_UART_Transmit(&huart1, (uint8_t *)"DHT11 err\r\n", 11, HAL_MAX_DELAY);
+    }
+    osDelay(2000);
+  }
+}
+
+void StartOledTask(void *argument)
+{
+  osDelay(200);
+  OLED_Init();
+  OLED_NewFrame();
+  OLED_ShowFrame();
+
+  OLED_NewFrame();
+  OLED_PrintASCIIString(0, 0, "OLED OK!", &afont16x8, OLED_COLOR_NORMAL);
+  OLED_ShowFrame();
+
+  for(;;)
+  {
+    osDelay(1000);
+  }
+}
+/* USER CODE END 6 */
 
 /**
   * @brief  Period elapsed callback in non blocking mode

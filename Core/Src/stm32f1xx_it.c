@@ -55,6 +55,7 @@
 /* USER CODE END 0 */
 
 /* External variables --------------------------------------------------------*/
+extern DMA_HandleTypeDef hdma_usart1_rx;
 extern UART_HandleTypeDef huart1;
 extern TIM_HandleTypeDef htim4;
 
@@ -161,6 +162,20 @@ void DebugMon_Handler(void)
 /******************************************************************************/
 
 /**
+  * @brief This function handles DMA1 channel5 global interrupt.
+  */
+void DMA1_Channel5_IRQHandler(void)
+{
+  /* USER CODE BEGIN DMA1_Channel5_IRQn 0 */
+
+  /* USER CODE END DMA1_Channel5_IRQn 0 */
+  HAL_DMA_IRQHandler(&hdma_usart1_rx);
+  /* USER CODE BEGIN DMA1_Channel5_IRQn 1 */
+
+  /* USER CODE END DMA1_Channel5_IRQn 1 */
+}
+
+/**
   * @brief This function handles TIM4 global interrupt.
   */
 void TIM4_IRQHandler(void)
@@ -180,7 +195,23 @@ void TIM4_IRQHandler(void)
 void USART1_IRQHandler(void)
 {
   /* USER CODE BEGIN USART1_IRQn 0 */
-
+  // 手动检测 IDLE 中断
+  if (__HAL_UART_GET_FLAG(&huart1, UART_FLAG_IDLE)) {
+    __HAL_UART_CLEAR_IDLEFLAG(&huart1);  // 清除 IDLE 标志
+    // 计算已收到的字节数
+    uint16_t dma_remaining = __HAL_DMA_GET_COUNTER(huart1.hdmarx);
+    extern uint8_t rx_buf[];
+    extern volatile uint16_t line_len;
+    extern volatile uint8_t line_ready;
+    if (dma_remaining < RX_BUF_SIZE) {
+      line_len = RX_BUF_SIZE - dma_remaining;
+      line_ready = 1;
+      // 停止当前 DMA，重新开启
+      HAL_UART_AbortReceive(&huart1);
+      HAL_UART_Receive_DMA(&huart1, rx_buf, RX_BUF_SIZE);
+      __HAL_UART_ENABLE_IT(&huart1, UART_IT_IDLE);
+    }
+  }
   /* USER CODE END USART1_IRQn 0 */
   HAL_UART_IRQHandler(&huart1);
   /* USER CODE BEGIN USART1_IRQn 1 */
