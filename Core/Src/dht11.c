@@ -1,15 +1,15 @@
 #include "dht11.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include <stdio.h>
 
-// 微秒延时函数 (DWT 硬件计数器版)
+// 精准延时
 static void Delay_us(uint32_t us) {
     uint32_t start = DWT->CYCCNT;
-    uint32_t ticks = us * (SystemCoreClock / 1000000);
+    uint32_t ticks = us * 72; 
     while((DWT->CYCCNT - start) < ticks);
 }
 
-// 内部函数：设置引脚方向
 static void DHT11_SetMode(uint32_t mode) {
     GPIO_InitTypeDef GPIO_InitStruct = {0};
     GPIO_InitStruct.Pin = DHT11_PIN;
@@ -19,81 +19,77 @@ static void DHT11_SetMode(uint32_t mode) {
     HAL_GPIO_Init(DHT11_PORT, &GPIO_InitStruct);
 }
 
-// 核心读取：识别 0 和 1
+// 修改后的 ReadBit：等待-采样-等待模式
 static uint8_t DHT11_ReadBit(void) {
     uint32_t retry = 0;
-    
-    // 1. 等待变高电平
+    // 1. 等待低电平结束（等待高电平开始）
     while (HAL_GPIO_ReadPin(DHT11_PORT, DHT11_PIN) == GPIO_PIN_RESET) {
-        if (++retry > 5000) return 0xFF; 
-        Delay_us(1);
+        if (++retry > 10000) return 0xFF; 
     }
     
-    // 2. 测量高电平持续了多少微秒
-    uint32_t start = DWT->CYCCNT;
+    // 2. 高电平开始了！先等 40 微秒（0和1的中点）
+    Delay_us(40);
+    
+    // 3. 采样
+    uint8_t bit = (HAL_GPIO_ReadPin(DHT11_PORT, DHT11_PIN) == GPIO_PIN_SET) ? 1 : 0;
+    
+    // 4. 等待剩下的高电平结束（重要：防止干扰下一个bit）
+    retry = 0;
     while (HAL_GPIO_ReadPin(DHT11_PORT, DHT11_PIN) == GPIO_PIN_SET) {
-        if ((DWT->CYCCNT - start) > (72 * 100)) break; // 超时退出
+        if (++retry > 10000) break;
     }
-    uint32_t duration = (DWT->CYCCNT - start) / (SystemCoreClock / 1000000);
     
-    // 3. 判定：0 是 26us，1 是 70us，取中间值 45us
-    return (duration > 45) ? 1 : 0;
+    return bit;
 }
 
-// 主读取函数
 uint8_t DHT11_ReadData(uint8_t *temp, uint8_t *humi) {
     uint8_t buf[5] = {0};
-    uint8_t i, j;
+    uint32_t retry = 0;
 
-    // 初始化 DWT 计数器
+    // 开启 DWT
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
-    DWT->CYCCNT = 0;
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 
-    // --- 第一阶段：唤醒信号 (不关中断) ---
+    // 1. 起始信号
     DHT11_SetMode(GPIO_MODE_OUTPUT_PP);
     HAL_GPIO_WritePin(DHT11_PORT, DHT11_PIN, GPIO_PIN_RESET);
-    vTaskDelay(pdMS_TO_TICKS(25)); // 拉低 25ms
-    
+    vTaskDelay(pdMS_TO_TICKS(25)); // 唤醒足够长
     HAL_GPIO_WritePin(DHT11_PORT, DHT11_PIN, GPIO_PIN_SET);
     Delay_us(30);
     DHT11_SetMode(GPIO_MODE_INPUT);
 
-    // --- 第二阶段：读取数据 (进入临界区) ---
+    // 2. 核心读取区
     taskENTER_CRITICAL(); 
 
-    // 检测响应
-    uint32_t retry = 0;
-    while (HAL_GPIO_ReadPin(DHT11_PORT, DHT11_PIN) == GPIO_PIN_SET) {
-        if (++retry > 500) { taskEXIT_CRITICAL(); return 0; }
-        Delay_us(1);
-    }
-    while (HAL_GPIO_ReadPin(DHT11_PORT, DHT11_PIN) == GPIO_PIN_RESET) {
-        if (++retry > 5000) { taskEXIT_CRITICAL(); return 0; }
-        Delay_us(1);
-    }
-    while (HAL_GPIO_ReadPin(DHT11_PORT, DHT11_PIN) == GPIO_PIN_SET) {
-        if (++retry > 10000) { taskEXIT_CRITICAL(); return 0; }
-        Delay_us(1);
-    }
+    // 等待响应信号（低-高-低）
+    retry = 0;
+    while (HAL_GPIO_ReadPin(DHT11_PORT, DHT11_PIN) == GPIO_PIN_SET) if (++retry > 1000) goto err_exit;
+    retry = 0;
+    while (HAL_GPIO_ReadPin(DHT11_PORT, DHT11_PIN) == GPIO_PIN_RESET) if (++retry > 10000) goto err_exit;
+    retry = 0;
+    while (HAL_GPIO_ReadPin(DHT11_PORT, DHT11_PIN) == GPIO_PIN_SET) if (++retry > 10000) goto err_exit;
 
-    // 读 40 位数据
-    for (i = 0; i < 5; i++) {
-        for (j = 0; j < 8; j++) {
-            uint8_t bit = DHT11_ReadBit();
-            if (bit == 0xFF) { taskEXIT_CRITICAL(); return 0; }
-            buf[i] = (buf[i] << 1) | bit;
-        }
+    // 读 40 位
+    for (int i = 0; i < 40; i++) {
+        uint8_t bit = DHT11_ReadBit();
+        if (bit == 0xFF) goto err_exit;
+        buf[i/8] <<= 1;
+        buf[i/8] |= bit;
     }
     
     taskEXIT_CRITICAL(); 
 
-    // --- 第三阶段：校验 ---
+    // 3. 校验
     if (buf[4] == (uint8_t)(buf[0] + buf[1] + buf[2] + buf[3])) {
         *humi = buf[0];
         *temp = buf[2];
         return 1;
+    } else {
+        // 如果校验失败，你可以通过调试查看 buf 里到底是什么
+        return 0;
     }
-    
+
+err_exit:
+    taskEXIT_CRITICAL();
     return 0;
 }
