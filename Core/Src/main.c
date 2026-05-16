@@ -24,6 +24,8 @@
 /* USER CODE BEGIN Includes */
 #include "dht11.h"
 #include "oled.h"
+#include "i2c.h"
+#include "esp8266.h"
 #include <stdio.h>
 #include <string.h>
 /* USER CODE END Includes */
@@ -44,9 +46,8 @@
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
-I2C_HandleTypeDef hi2c1;
-
 UART_HandleTypeDef huart1;
+UART_HandleTypeDef huart2;
 DMA_HandleTypeDef hdma_usart1_rx;
 
 /* Definitions for defaultTask */
@@ -56,19 +57,19 @@ const osThreadAttr_t defaultTask_attributes = {
   .stack_size = 128 * 4,
   .priority = (osPriority_t) osPriorityNormal,
 };
+/* Definitions for DHT11Task */
+osThreadId_t DHT11TaskHandle;
+const osThreadAttr_t DHT11Task_attributes = {
+  .name = "DHT11Task",
+  .stack_size = 256 * 4,
+  .priority = (osPriority_t) osPriorityBelowNormal,
+};
 /* USER CODE BEGIN PV */
 uint8_t rx_buf[RX_BUF_SIZE];
 uint16_t rx_len = 0;
 
 volatile uint8_t line_ready = 0;
 volatile uint16_t line_len = 0;
-
-osThreadId_t dht11TaskHandle;
-const osThreadAttr_t dht11Task_attributes = {
-  .name = "dht11Task",
-  .stack_size = 256 * 4,
-  .priority = (osPriority_t) osPriorityNormal,
-};
 
 osThreadId_t oledTaskHandle;
 const osThreadAttr_t oledTask_attributes = {
@@ -83,11 +84,11 @@ void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_DMA_Init(void);
 static void MX_USART1_UART_Init(void);
-static void MX_I2C1_Init(void);
+static void MX_USART2_UART_Init(void);
 void StartDefaultTask(void *argument);
+void StartDHT11Task(void *argument);
 
 /* USER CODE BEGIN PFP */
-void StartDHT11Task(void *argument);
 void StartOledTask(void *argument);
 /* USER CODE END PFP */
 
@@ -128,8 +129,10 @@ int main(void)
   MX_DMA_Init();
   MX_USART1_UART_Init();
   MX_I2C1_Init();
+  MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
-
+  // 初始化 DHT11 需要的硬件定时器 TIM2 (这个函数在 dht11.c 里写好了)
+  
   /* USER CODE END 2 */
 
   /* Init scheduler */
@@ -155,9 +158,10 @@ int main(void)
   /* creation of defaultTask */
   defaultTaskHandle = osThreadNew(StartDefaultTask, NULL, &defaultTask_attributes);
 
+  /* creation of DHT11Task */
+  DHT11TaskHandle = osThreadNew(StartDHT11Task, NULL, &DHT11Task_attributes);
+
   /* USER CODE BEGIN RTOS_THREADS */
-  /* creation of dht11Task */
-  dht11TaskHandle = osThreadNew(StartDHT11Task, NULL, &dht11Task_attributes);
   /* creation of oledTask */
   oledTaskHandle = osThreadNew(StartOledTask, NULL, &oledTask_attributes);
   /* USER CODE END RTOS_THREADS */
@@ -222,40 +226,6 @@ void SystemClock_Config(void)
 }
 
 /**
-  * @brief I2C1 Initialization Function
-  * @param None
-  * @retval None
-  */
-static void MX_I2C1_Init(void)
-{
-
-  /* USER CODE BEGIN I2C1_Init 0 */
-
-  /* USER CODE END I2C1_Init 0 */
-
-  /* USER CODE BEGIN I2C1_Init 1 */
-
-  /* USER CODE END I2C1_Init 1 */
-  hi2c1.Instance = I2C1;
-  hi2c1.Init.ClockSpeed = 400000;
-  hi2c1.Init.DutyCycle = I2C_DUTYCYCLE_2;
-  hi2c1.Init.OwnAddress1 = 0;
-  hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
-  hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
-  hi2c1.Init.OwnAddress2 = 0;
-  hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
-  hi2c1.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
-  if (HAL_I2C_Init(&hi2c1) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  /* USER CODE BEGIN I2C1_Init 2 */
-
-  /* USER CODE END I2C1_Init 2 */
-
-}
-
-/**
   * @brief USART1 Initialization Function
   * @param None
   * @retval None
@@ -285,6 +255,39 @@ static void MX_USART1_UART_Init(void)
   /* USER CODE BEGIN USART1_Init 2 */
 
   /* USER CODE END USART1_Init 2 */
+
+}
+
+/**
+  * @brief USART2 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_USART2_UART_Init(void)
+{
+
+  /* USER CODE BEGIN USART2_Init 0 */
+
+  /* USER CODE END USART2_Init 0 */
+
+  /* USER CODE BEGIN USART2_Init 1 */
+
+  /* USER CODE END USART2_Init 1 */
+  huart2.Instance = USART2;
+  huart2.Init.BaudRate = 115200;
+  huart2.Init.WordLength = UART_WORDLENGTH_8B;
+  huart2.Init.StopBits = UART_STOPBITS_1;
+  huart2.Init.Parity = UART_PARITY_NONE;
+  huart2.Init.Mode = UART_MODE_TX_RX;
+  huart2.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+  huart2.Init.OverSampling = UART_OVERSAMPLING_16;
+  if (HAL_UART_Init(&huart2) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN USART2_Init 2 */
+
+  /* USER CODE END USART2_Init 2 */
 
 }
 
@@ -366,7 +369,24 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
     // 重新开启 DMA 接收
     HAL_UART_Receive_DMA(&huart1, rx_buf, RX_BUF_SIZE);
     // 手动重新使能 IDLE 中断
-    __HAL_UART_ENABLE_IT(&huart1, UART_IT_IDLE);
+    // __HAL_UART_ENABLE_IT(&huart1, UART_IT_IDLE);
+  }
+}
+
+void StartOledTask(void *argument)
+{
+  osDelay(200);
+  OLED_Init();
+  OLED_NewFrame();
+  OLED_ShowFrame();
+
+  OLED_NewFrame();
+  OLED_PrintASCIIString(0, 0, "OLED OK!", &afont16x8, OLED_COLOR_NORMAL);
+  OLED_ShowFrame();
+
+  for(;;)
+  {
+    osDelay(1000);
   }
 }
 /* USER CODE END 4 */
@@ -395,19 +415,21 @@ void StartDefaultTask(void *argument)
 
   for(;;)
   {
-    if (line_ready) {
-      line_ready = 0;
-      HAL_UART_Transmit(&huart1, rx_buf, line_len, HAL_MAX_DELAY);
-      HAL_UART_Transmit(&huart1, (uint8_t *)"\r\n", 2, HAL_MAX_DELAY);
-    }
-    osDelay(10);
+    osDelay(1000); // 必须有这句，让任务活着但不抢占 CPU
   }
   /* USER CODE END 5 */
 }
 
-/* USER CODE BEGIN 6 */
+/* USER CODE BEGIN Header_StartDHT11Task */
+/**
+* @brief Function implementing the DHT11Task thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_StartDHT11Task */
 void StartDHT11Task(void *argument)
 {
+  /* USER CODE BEGIN StartDHT11Task */
   osDelay(2000);
   uint8_t temp, humi;
   char msg[32];
@@ -422,25 +444,8 @@ void StartDHT11Task(void *argument)
     }
     osDelay(2000);
   }
+  /* USER CODE END StartDHT11Task */
 }
-
-void StartOledTask(void *argument)
-{
-  osDelay(200);
-  OLED_Init();
-  OLED_NewFrame();
-  OLED_ShowFrame();
-
-  OLED_NewFrame();
-  OLED_PrintASCIIString(0, 0, "OLED OK!", &afont16x8, OLED_COLOR_NORMAL);
-  OLED_ShowFrame();
-
-  for(;;)
-  {
-    osDelay(1000);
-  }
-}
-/* USER CODE END 6 */
 
 /**
   * @brief  Period elapsed callback in non blocking mode
@@ -489,8 +494,8 @@ void Error_Handler(void)
 void assert_failed(uint8_t *file, uint32_t line)
 {
   /* USER CODE BEGIN 6 */
-  /* User can add his own implementation to report the file name and line number,
-     ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */
+  (void)file;
+  (void)line;
   /* USER CODE END 6 */
 }
 #endif /* USE_FULL_ASSERT */

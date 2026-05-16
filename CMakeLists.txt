@@ -45,6 +45,11 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
+    ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/dht11.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/esp8266.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/font.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/i2c.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/oled.c
 )
 
 # Add include paths
